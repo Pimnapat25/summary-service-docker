@@ -1,0 +1,104 @@
+services:
+  redis:
+    image: redis:7.2-alpine
+    container_name: team02-redis-cache
+    ports:
+      - "1206:6379"  # Redis port for team02
+    volumes:
+      - redis_data:/data
+    networks:
+      - team02-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  vllm-service:
+    image: vllm/vllm-openai:v0.6.2
+    container_name: team02-llm-engine
+    ports:
+      - "1208:8000"  # vLLM API port for team02
+    environment:
+      - MODEL_NAME=${VLLM_MODEL_NAME:-Qwen/Qwen3-8B}
+      - MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-8192}
+      - GPU_MEMORY_UTILIZATION=0.8
+      - TENSOR_PARALLEL_SIZE=1
+    volumes:
+      - model_cache:/root/.cache/huggingface
+    networks:
+      - team02-network
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 300s
+
+  research-ai-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: team02-research-ai-api
+    ports:
+      - "1201:8000"  # Main API port for team02
+    environment:
+      - PATHUMMA_API_KEY=${PATHUMMA_API_KEY}
+      - VLLM_URL=http://vllm-service:8000
+      - REDIS_URL=redis://redis:6379/0
+      - PORT=8000
+      - HOST=0.0.0.0
+      - DEBUG=${DEBUG:-false}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    volumes:
+      - ./logs:/app/logs
+      - upload_data:/app/uploads
+    networks:
+      - team02-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      vllm-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Optional: Monitoring service
+  team02-monitor:
+    image: prom/prometheus:latest
+    container_name: team02-monitoring
+    ports:
+      - "1209:9090"  # Monitoring port for team02
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    networks:
+      - team02-network
+    profiles:
+      - monitoring
+
+volumes:
+  redis_data:
+    name: team02_redis_data
+  model_cache:
+    name: team02_model_cache
+  upload_data:
+    name: team02_upload_data
+  prometheus_data:
+    name: team02_prometheus_data
+
+networks:
+  team02-network:
+    name: team02-network
+    driver: bridge
